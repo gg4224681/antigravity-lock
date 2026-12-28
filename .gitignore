@@ -1,0 +1,8 @@
+*.exe
+*.pdb
+*.log
+*.zip
+config.ini
+hidden.txt
+Thumbs.db
+.DS_Store
