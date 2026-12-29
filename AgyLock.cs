@@ -60,9 +60,13 @@ namespace AgyLock
     // ---------------- 配置 ----------------
     class Config
     {
+        public const int FastIterations = 5000;
+        const int LegacyIterations = 100000;
+
         public string Dir;
         public string Salt = "", Hash = "";
-        public bool LockOnStartup = true, LockOnMinimize = true, LockOnBlur = false, LockOnIdle = true, AutoStart = true;
+        public int Iterations = FastIterations;
+        public bool LockOnStartup = true, LockOnMinimize = true, LockOnTray = true, LockOnBlur = false, LockOnIdle = true, AutoStart = true;
         public int BlurDelaySeconds = 10, IdleMinutes = 3;
         public string HotkeyPreset = "Ctrl+Alt+L";
 
@@ -73,7 +77,7 @@ namespace AgyLock
         {
             Config c = new Config();
             c.Dir = dir;
-            bool existed = false, hasMin = false;
+            bool existed = false, hasMin = false, hasTray = false, hasIter = false;
             try
             {
                 if (File.Exists(c.FilePath))
@@ -86,17 +90,20 @@ namespace AgyLock
                         {
                             string key = line.Substring(0, i).Trim();
                             if (key == "LockOnMinimize") hasMin = true;
+                            else if (key == "LockOnTray") hasTray = true;
+                            else if (key == "Iterations") hasIter = true;
                             c.Set(key, line.Substring(i + 1).Trim());
                         }
                     }
                 }
             }
             catch { }
-            if (existed && c.HasPassword && !hasMin)
+            if (existed && c.HasPassword)
             {
-                c.LockOnMinimize = true;
-                c.LockOnBlur = false;
-                try { c.Save(); } catch { }
+                if (!hasIter) c.Iterations = LegacyIterations;
+                if (!hasMin) { c.LockOnMinimize = true; c.LockOnBlur = false; }
+                if (!hasTray) c.LockOnTray = true;
+                if (!hasMin || !hasTray) { try { c.Save(); } catch { } }
             }
             return c;
         }
@@ -107,8 +114,10 @@ namespace AgyLock
             {
                 case "Salt": Salt = v; break;
                 case "Hash": Hash = v; break;
+                case "Iterations": Iterations = I(v, LegacyIterations, 1000, 200000); break;
                 case "LockOnStartup": LockOnStartup = B(v); break;
                 case "LockOnMinimize": LockOnMinimize = B(v); break;
+                case "LockOnTray": LockOnTray = B(v); break;
                 case "LockOnBlur": LockOnBlur = B(v); break;
                 case "LockOnIdle": LockOnIdle = B(v); break;
                 case "AutoStart": AutoStart = B(v); break;
@@ -132,8 +141,10 @@ namespace AgyLock
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("Salt=" + Salt);
             sb.AppendLine("Hash=" + Hash);
+            sb.AppendLine("Iterations=" + Iterations);
             sb.AppendLine("LockOnStartup=" + (LockOnStartup ? "1" : "0"));
             sb.AppendLine("LockOnMinimize=" + (LockOnMinimize ? "1" : "0"));
+            sb.AppendLine("LockOnTray=" + (LockOnTray ? "1" : "0"));
             sb.AppendLine("LockOnBlur=" + (LockOnBlur ? "1" : "0"));
             sb.AppendLine("BlurDelaySeconds=" + BlurDelaySeconds);
             sb.AppendLine("LockOnIdle=" + (LockOnIdle ? "1" : "0"));
@@ -147,8 +158,9 @@ namespace AgyLock
         {
             byte[] salt = new byte[16];
             using (RandomNumberGenerator r = RandomNumberGenerator.Create()) r.GetBytes(salt);
+            Iterations = FastIterations;
             Salt = Convert.ToBase64String(salt);
-            Hash = Convert.ToBase64String(Derive(pw, salt));
+            Hash = Convert.ToBase64String(Derive(pw, salt, Iterations));
         }
 
         public bool Verify(string pw)
@@ -156,19 +168,24 @@ namespace AgyLock
             if (!HasPassword || pw == null) return false;
             try
             {
-                byte[] a = Derive(pw, Convert.FromBase64String(Salt));
+                byte[] a = Derive(pw, Convert.FromBase64String(Salt), Iterations);
                 byte[] b = Convert.FromBase64String(Hash);
                 if (a.Length != b.Length) return false;
                 int diff = 0;
                 for (int i = 0; i < a.Length; i++) diff |= a[i] ^ b[i];
+                if (diff == 0 && Iterations > FastIterations)
+                {
+                    SetPassword(pw);
+                    try { Save(); } catch { }
+                }
                 return diff == 0;
             }
             catch { return false; }
         }
 
-        static byte[] Derive(string pw, byte[] salt)
+        static byte[] Derive(string pw, byte[] salt, int iterations)
         {
-            using (Rfc2898DeriveBytes k = new Rfc2898DeriveBytes(Encoding.UTF8.GetBytes(pw), salt, 100000))
+            using (Rfc2898DeriveBytes k = new Rfc2898DeriveBytes(Encoding.UTF8.GetBytes(pw), salt, iterations))
                 return k.GetBytes(32);
         }
     }
@@ -714,14 +731,14 @@ namespace AgyLock
     class SettingsForm : DarkForm
     {
         readonly Config cfg;
-        readonly CheckBox cbStartup, cbMin, cbBlur, cbIdle, cbAuto;
+        readonly CheckBox cbStartup, cbMin, cbTray, cbBlur, cbIdle, cbAuto;
         readonly NumericUpDown nBlur, nIdle;
         readonly ComboBox combo;
         readonly TextBox np1, np2;
         readonly Label err;
 
         public SettingsForm(Config cfg, bool hotkeyOk)
-            : base(520, 632, "Antigravity 锁定工具 - 设置")
+            : base(520, 666, "Antigravity 锁定工具 - 设置")
         {
             this.cfg = cfg;
             TopMost = true;
@@ -731,48 +748,49 @@ namespace AgyLock
 
             UI.Lbl(this, "上锁规则", 28, 64, 464, 22, UI.FB(10f), UI.Muted, ContentAlignment.MiddleLeft);
             cbStartup = UI.Chk(this, "打开 Antigravity 时先要输密码", 28, 92, 464, 28, cfg.LockOnStartup);
-            cbMin = UI.Chk(this, "最小化或收进后台时立即上锁", 28, 126, 464, 28, cfg.LockOnMinimize);
-            cbBlur = UI.Chk(this, "切到别的软件后，过", 28, 160, 286, 28, cfg.LockOnBlur);
-            nBlur = UI.Num(this, 318, 160, 64, 0, 300, cfg.BlurDelaySeconds);
-            UI.Lbl(this, "秒自动锁", 390, 162, 120, 24, UI.F(10f), UI.Text, ContentAlignment.MiddleLeft);
-            cbIdle = UI.Chk(this, "电脑没人操作，超过", 28, 196, 286, 28, cfg.LockOnIdle);
-            nIdle = UI.Num(this, 318, 196, 64, 1, 120, cfg.IdleMinutes);
-            UI.Lbl(this, "分钟自动锁", 390, 198, 120, 24, UI.F(10f), UI.Text, ContentAlignment.MiddleLeft);
+            cbMin = UI.Chk(this, "最小化到任务栏时立即上锁", 28, 126, 464, 28, cfg.LockOnMinimize);
+            cbTray = UI.Chk(this, "收进托盘 / 关到后台时上锁", 28, 160, 464, 28, cfg.LockOnTray);
+            cbBlur = UI.Chk(this, "切到别的软件后，过", 28, 194, 286, 28, cfg.LockOnBlur);
+            nBlur = UI.Num(this, 318, 194, 64, 0, 300, cfg.BlurDelaySeconds);
+            UI.Lbl(this, "秒自动锁", 390, 196, 120, 24, UI.F(10f), UI.Text, ContentAlignment.MiddleLeft);
+            cbIdle = UI.Chk(this, "电脑没人操作，超过", 28, 230, 286, 28, cfg.LockOnIdle);
+            nIdle = UI.Num(this, 318, 230, 64, 1, 120, cfg.IdleMinutes);
+            UI.Lbl(this, "分钟自动锁", 390, 232, 120, 24, UI.F(10f), UI.Text, ContentAlignment.MiddleLeft);
 
-            UI.Lbl(this, "呼出 / 上锁快捷键", 28, 236, 150, 26, UI.F(10f), UI.Text, ContentAlignment.MiddleLeft);
+            UI.Lbl(this, "呼出 / 上锁快捷键", 28, 270, 150, 26, UI.F(10f), UI.Text, ContentAlignment.MiddleLeft);
             combo = new ComboBox();
             combo.DropDownStyle = ComboBoxStyle.DropDownList;
             combo.FlatStyle = FlatStyle.Flat;
             combo.BackColor = UI.InputBg;
             combo.ForeColor = UI.Text;
             combo.Font = UI.F(10f);
-            combo.SetBounds(184, 234, 160, 28);
+            combo.SetBounds(184, 268, 160, 28);
             foreach (string p in Hotkeys.Presets) combo.Items.Add(Hotkeys.Display(p));
             combo.SelectedIndex = Math.Max(0, Array.IndexOf(Hotkeys.Presets, cfg.HotkeyPreset));
             Controls.Add(combo);
-            UI.Lbl(this, hotkeyOk ? "" : "当前被别的软件占用", 354, 236, 150, 26, UI.F(9f), UI.Error, ContentAlignment.MiddleLeft);
+            UI.Lbl(this, hotkeyOk ? "" : "当前被别的软件占用", 354, 270, 150, 26, UI.F(9f), UI.Error, ContentAlignment.MiddleLeft);
 
-            UI.Lbl(this, "其他", 28, 280, 464, 22, UI.FB(10f), UI.Muted, ContentAlignment.MiddleLeft);
-            cbAuto = UI.Chk(this, "开机自动在后台运行", 28, 306, 464, 28, cfg.AutoStart);
+            UI.Lbl(this, "其他", 28, 314, 464, 22, UI.FB(10f), UI.Muted, ContentAlignment.MiddleLeft);
+            cbAuto = UI.Chk(this, "开机自动在后台运行", 28, 340, 464, 28, cfg.AutoStart);
 
-            UI.Lbl(this, "修改密码（不改就留空）", 28, 350, 464, 22, UI.FB(10f), UI.Muted, ContentAlignment.MiddleLeft);
-            UI.Lbl(this, "新密码", 28, 380, 80, 28, UI.F(10f), UI.Text, ContentAlignment.MiddleLeft);
-            np1 = UI.Pwd(this, 110, 378, 382);
-            UI.Lbl(this, "再输一遍", 28, 420, 80, 28, UI.F(10f), UI.Text, ContentAlignment.MiddleLeft);
-            np2 = UI.Pwd(this, 110, 418, 382);
-            err = UI.Lbl(this, "", 28, 458, 464, 24, UI.F(9.5f), UI.Error, ContentAlignment.MiddleLeft);
+            UI.Lbl(this, "修改密码（不改就留空）", 28, 384, 464, 22, UI.FB(10f), UI.Muted, ContentAlignment.MiddleLeft);
+            UI.Lbl(this, "新密码", 28, 414, 80, 28, UI.F(10f), UI.Text, ContentAlignment.MiddleLeft);
+            np1 = UI.Pwd(this, 110, 412, 382);
+            UI.Lbl(this, "再输一遍", 28, 454, 80, 28, UI.F(10f), UI.Text, ContentAlignment.MiddleLeft);
+            np2 = UI.Pwd(this, 110, 452, 382);
+            err = UI.Lbl(this, "", 28, 492, 464, 24, UI.F(9.5f), UI.Error, ContentAlignment.MiddleLeft);
             UI.Lbl(this, "以后要改设置：按 Ctrl + Alt + Shift + L，或者双击 agylock 文件夹里的「设置与管理.bat」。",
-                28, 486, 464, 44, UI.F(9f), UI.Muted, ContentAlignment.TopLeft);
+                28, 520, 464, 44, UI.F(9f), UI.Muted, ContentAlignment.TopLeft);
 
             Panel line = new Panel();
-            line.SetBounds(0, 544, 520, 1);
+            line.SetBounds(0, 578, 520, 1);
             line.BackColor = UI.Border;
             Controls.Add(line);
 
-            Button exit = UI.Btn(this, "退出锁定程序", 28, 566, 140, 40, false);
+            Button exit = UI.Btn(this, "退出锁定程序", 28, 600, 140, 40, false);
             exit.ForeColor = UI.Error;
-            Button cancel = UI.Btn(this, "取消", 288, 566, 96, 40, false);
-            Button save = UI.Btn(this, "保存", 396, 566, 96, 40, true);
+            Button cancel = UI.Btn(this, "取消", 288, 600, 96, 40, false);
+            Button save = UI.Btn(this, "保存", 396, 600, 96, 40, true);
             AcceptButton = save;
             CancelButton = cancel;
             cancel.Click += delegate { DialogResult = DialogResult.Cancel; };
@@ -797,6 +815,7 @@ namespace AgyLock
             }
             cfg.LockOnStartup = cbStartup.Checked;
             cfg.LockOnMinimize = cbMin.Checked;
+            cfg.LockOnTray = cbTray.Checked;
             cfg.LockOnBlur = cbBlur.Checked;
             cfg.BlurDelaySeconds = (int)nBlur.Value;
             cfg.LockOnIdle = cbIdle.Checked;
@@ -1069,6 +1088,14 @@ namespace AgyLock
             catch (Exception ex) { Program.Log("tick: " + ex); }
         }
 
+        bool HasTargetProcess()
+        {
+            Process[] ps = Process.GetProcessesByName(target);
+            bool any = ps.Length > 0;
+            for (int i = 0; i < ps.Length; i++) ps[i].Dispose();
+            return any;
+        }
+
         void Evaluate()
         {
             if (busy || Exiting) return;
@@ -1093,9 +1120,10 @@ namespace AgyLock
                 hidden.RemoveAll(delegate(IntPtr h) { return !Native.IsWindow(h); });
                 if (hidden.Count == 0)
                 {
-                    // 目标程序已退出：收起锁定窗口，等下次打开再锁
+                    // 目标窗口已消失：根据进程是否还在（托盘 vs 完全退出）决定下次是否先锁
                     lockForm.Hide();
-                    state = LockState.Armed;
+                    bool procAlive = HasTargetProcess();
+                    state = ((procAlive && Cfg.LockOnTray) || (!procAlive && Cfg.LockOnStartup)) ? LockState.Armed : LockState.Unlocked;
                 }
                 if (hidden.Count != before) SaveHidden();
                 return;
@@ -1105,7 +1133,12 @@ namespace AgyLock
             if (vis.Count == 0)
             {
                 blurring = false;
-                if ((Cfg.LockOnStartup || Cfg.LockOnMinimize) && ++noVisibleTicks >= 4) state = LockState.Armed;
+                if (++noVisibleTicks >= 2)
+                {
+                    bool procAlive = HasTargetProcess();
+                    if ((procAlive && Cfg.LockOnTray) || (!procAlive && Cfg.LockOnStartup))
+                        state = LockState.Armed;
+                }
                 return;
             }
             noVisibleTicks = 0;

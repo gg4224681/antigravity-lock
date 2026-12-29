@@ -18,18 +18,21 @@
   - 已锁定时按一下 → 弹出密码框并自动聚焦输入框（密码框已在最前再按一下 → 最小化收起）
 - **灵活的上锁规则**：
   - 打开 Antigravity 时先要输入密码
-  - 最小化或收进后台时立即上锁
+  - 最小化到任务栏时立即上锁
+  - 收进托盘 / 关到后台时上锁
   - 电脑无人操作超时自动上锁（默认 3 分钟）
   - 切到别的软件延时自动上锁（默认关闭，可在设置里开启并调秒数）
-- **本地密码哈希与防连试**：密码使用 PBKDF2（100,000 次迭代 + 16 字节随机盐）保存到 `%APPDATA%\AgyLock\config.ini`，不存明文；连续输错 5 次冷却 30 秒。
+- **本地密码哈希与防连试**：密码使用 PBKDF2（5,000 次迭代 + 16 字节随机盐）保存到 `%APPDATA%\AgyLock\config.ini`，不存明文；解锁响应快，连续输错 5 次冷却 30 秒。
 - **低占用**：事件驱动为主，后台空闲 CPU 占用接近 0%，内存约 30 MB。
 
 ## 下载与使用
 
 ### 直接使用
-1. 到 [Releases](https://github.com/gg4224681/antigravity-lock/releases) 下载 `AgyLock-v1.0.0-win-x64.zip` 解压（或只下载 `AgyLock.exe`）。
+1. 到 [Releases](https://github.com/gg4224681/antigravity-lock/releases) 下载最新压缩包解压（或只下载 `AgyLock.exe`）。
 2. 双击运行 `AgyLock.exe`，首次启动会引导设置锁定密码，并可选开机自动在后台运行。
 3. 密码框里输完直接按 `Enter` 即可解锁。
+
+更新日志见 [CHANGELOG.md](CHANGELOG.md)。
 
 ### 从源码编译
 需要 Windows 10/11（自带 `.NET Framework 4.x`）：
