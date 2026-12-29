@@ -833,6 +833,7 @@ namespace AgyLock
         {
             this.c = c;
             CreateParams cp = new CreateParams();
+            cp.Caption = "AgyLock_HotkeyWindow";
             cp.Parent = new IntPtr(-3); // HWND_MESSAGE
             CreateHandle(cp);
         }
@@ -868,9 +869,10 @@ namespace AgyLock
         LockState state = LockState.Unlocked;
         DateTime pidCacheTime = DateTime.Now;
         DateTime blurStart;
-        bool blurring, busy, settingsOpen;
+        bool blurring, busy, settingsOpen, wakeTargetOnUnlock;
         int noVisibleTicks;
         IntPtr lastNear = IntPtr.Zero;
+        string cachedTargetExe;
         public bool Exiting;
         public bool HotkeyOk;
 
@@ -962,22 +964,68 @@ namespace AgyLock
                 else if (state == LockState.Armed)
                 {
                     List<IntPtr> vis = FindTargets();
-                    if (vis.Count > 0) LockNow(true, vis);
+                    if (vis.Count > 0) { LockNow(true, vis); return; }
+                    List<IntPtr> hid = FindHiddenTargets();
+                    if (hid.Count > 0)
+                    {
+                        busy = true;
+                        try
+                        {
+                            state = LockState.Locked;
+                            wakeTargetOnUnlock = false;
+                            blurring = false;
+                            lastNear = hid[0];
+                            foreach (IntPtr h in hid) if (!hidden.Contains(h)) hidden.Add(h);
+                            SaveHidden();
+                            ShowLockUi(true);
+                        }
+                        finally { busy = false; }
+                    }
+                    else if (HasTargetProcess())
+                    {
+                        busy = true;
+                        try
+                        {
+                            state = LockState.Locked;
+                            wakeTargetOnUnlock = true;
+                            blurring = false;
+                            ShowLockUi(true);
+                        }
+                        finally { busy = false; }
+                    }
                 }
                 else
                 {
                     List<IntPtr> vis = FindTargets();
-                    if (vis.Count == 0) return;
-                    IntPtr fg = Native.GetForegroundWindow();
-                    uint fp = 0;
-                    if (fg != IntPtr.Zero) Native.GetWindowThreadProcessId(fg, out fp);
-                    if (IsTargetPid(fp))
-                        LockNow(false, vis);
+                    if (vis.Count > 0)
+                    {
+                        IntPtr fg = Native.GetForegroundWindow();
+                        uint fp = 0;
+                        if (fg != IntPtr.Zero) Native.GetWindowThreadProcessId(fg, out fp);
+                        if (IsTargetPid(fp))
+                            LockNow(false, vis);
+                        else
+                        {
+                            if (Native.IsIconic(vis[0])) Native.ShowWindow(vis[0], Native.SW_RESTORE);
+                            Native.SetForegroundWindow(vis[0]);
+                            blurring = false;
+                        }
+                    }
                     else
                     {
-                        if (Native.IsIconic(vis[0])) Native.ShowWindow(vis[0], Native.SW_RESTORE);
-                        Native.SetForegroundWindow(vis[0]);
-                        blurring = false;
+                        List<IntPtr> hid = FindHiddenTargets();
+                        if (hid.Count > 0)
+                        {
+                            Native.ShowWindow(hid[0], Native.SW_SHOW);
+                            if (Native.IsIconic(hid[0])) Native.ShowWindow(hid[0], Native.SW_RESTORE);
+                            Native.SetForegroundWindow(hid[0]);
+                            blurring = false;
+                            noVisibleTicks = 0;
+                        }
+                        else if (HasTargetProcess())
+                        {
+                            WakeTargetExe();
+                        }
                     }
                 }
             }
@@ -1092,8 +1140,50 @@ namespace AgyLock
         {
             Process[] ps = Process.GetProcessesByName(target);
             bool any = ps.Length > 0;
+            if (any && string.IsNullOrEmpty(cachedTargetExe))
+            {
+                for (int i = 0; i < ps.Length; i++)
+                {
+                    try { cachedTargetExe = ps[i].MainModule.FileName; break; }
+                    catch { }
+                }
+            }
             for (int i = 0; i < ps.Length; i++) ps[i].Dispose();
             return any;
+        }
+
+        List<IntPtr> FindHiddenTargets()
+        {
+            List<IntPtr> list = new List<IntPtr>();
+            Native.EnumWindows(delegate(IntPtr h, IntPtr l)
+            {
+                if (!Native.IsWindowVisible(h) && IsTargetWindow(h, false) &&
+                    (Native.GetWindowLong(h, -16) & 0x00C00000) != 0)
+                    list.Add(h);
+                return true;
+            }, IntPtr.Zero);
+            return list;
+        }
+
+        string GetTargetExePath()
+        {
+            if (!string.IsNullOrEmpty(cachedTargetExe) && File.Exists(cachedTargetExe)) return cachedTargetExe;
+            HasTargetProcess();
+            if (!string.IsNullOrEmpty(cachedTargetExe) && File.Exists(cachedTargetExe)) return cachedTargetExe;
+            if (target.Equals("Antigravity", StringComparison.OrdinalIgnoreCase))
+            {
+                string def = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\antigravity\Antigravity.exe");
+                if (File.Exists(def)) return def;
+            }
+            return null;
+        }
+
+        void WakeTargetExe()
+        {
+            string exe = GetTargetExePath();
+            if (string.IsNullOrEmpty(exe)) return;
+            try { Process.Start(exe); }
+            catch (Exception ex) { Program.Log("wake: " + ex); }
         }
 
         void Evaluate()
@@ -1118,9 +1208,10 @@ namespace AgyLock
                 }
                 int before = hidden.Count;
                 hidden.RemoveAll(delegate(IntPtr h) { return !Native.IsWindow(h); });
-                if (hidden.Count == 0)
+                if (hidden.Count == 0 && !(wakeTargetOnUnlock && HasTargetProcess()))
                 {
                     // 目标窗口已消失：根据进程是否还在（托盘 vs 完全退出）决定下次是否先锁
+                    wakeTargetOnUnlock = false;
                     lockForm.Hide();
                     bool procAlive = HasTargetProcess();
                     state = ((procAlive && Cfg.LockOnTray) || (!procAlive && Cfg.LockOnStartup)) ? LockState.Armed : LockState.Unlocked;
@@ -1242,11 +1333,14 @@ namespace AgyLock
             busy = true;
             try
             {
+                bool needWake = wakeTargetOnUnlock && hidden.Count == 0;
+                wakeTargetOnUnlock = false;
                 state = LockState.Unlocked;
                 blurring = false;
                 noVisibleTicks = 0;
                 RestoreHidden(true);
                 lockForm.Hide();
+                if (needWake) WakeTargetExe();
             }
             finally { busy = false; }
         }
